@@ -33,8 +33,10 @@ from music_assistant_models.media_items import (
     Album,
     Artist,
     AudioFormat,
+    BrowseFolder,
     ItemMapping,
     MediaItemImage,
+    MediaItemType,
     ProviderMapping,
     SearchResults,
     Track,
@@ -58,7 +60,7 @@ from .helpers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Sequence
 
     from music_assistant_models.config_entries import ProviderConfig
     from music_assistant_models.provider import ProviderManifest
@@ -103,6 +105,37 @@ class JwBroadcastingProvider(MusicProvider):
         if self._api is None:
             self._api = ApiClient(self.mass.http_session, logger=self.logger)
         return self._api
+
+    # ---------- browse ----------
+
+    async def browse(self, path: str) -> Sequence[MediaItemType | ItemMapping | BrowseFolder]:
+        """
+        Browse the provider's catalog.
+
+        Root yields one Artist per top-level VOD category. ``artists/<key>``
+        drills into that category and yields its leaf Albums.
+        ``albums/<leaf_key>`` yields that leaf's Tracks. Any other path
+        falls back to the root listing so a malformed URI never 404s the
+        browse UI.
+        """
+        _, _, sub = path.partition("://")
+        parts = [p for p in sub.strip("/").split("/") if p]
+        albums = await self._client().get_albums()
+
+        if len(parts) >= 2 and parts[0] == "artists":
+            matched = [a for a in albums if a.parent_key == parts[1]]
+            return [self._album_full(a) for a in matched]
+
+        if len(parts) >= 2 and parts[0] == "albums":
+            leaf = await self._safe_get_leaf(parts[1])
+            if leaf is None:
+                return []
+            return [self._track_full(leaf, t) for t in leaf.tracks]
+
+        unique: dict[str, str] = {}
+        for album in albums:
+            unique.setdefault(album.parent_key, album.parent_name)
+        return [self._artist_full(key, name) for key, name in unique.items()]
 
     # ---------- search ----------
 
