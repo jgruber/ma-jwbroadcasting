@@ -8,5 +8,5 @@
   "documentation": "https://github.com/jgruber/ma-jwbroadcasting",
   "stage": "alpha",
   "multi_instance": false,
-  "icon": "broadcast-tower"
+  "icon": "broadcast"
 }
