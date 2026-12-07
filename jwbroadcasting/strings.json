@@ -1,0 +1,6 @@
+{
+  "manifest": {
+    "name": "JW Broadcasting",
+    "description": "Audio from the public video library at jw.org/library/videos — Monthly Programs, Talks, Dramas, Bible teachings, and more. Items with an audio-only MP3 release stream that MP3; items that only publish video stream the smallest-available video file and let Music Assistant's ffmpeg pipeline extract the audio locally. Complements the JW Music provider, which covers the music-songs catalog."
+  }
+}

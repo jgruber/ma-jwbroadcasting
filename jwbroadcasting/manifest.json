@@ -1,0 +1,12 @@
+{
+  "type": "music",
+  "domain": "jwbroadcasting",
+  "name": "JW Broadcasting",
+  "description": "Audio from the public video library at jw.org/library/videos — Monthly Programs, Talks, Dramas, Bible teachings, and more. Uses the same public mediator API the site's own player uses. Items that publish an audio-only MP3 (notably Monthly Programs) stream that MP3 directly; items that only publish video (most Talks and News) stream the smallest-available video file and let Music Assistant's own ffmpeg pipeline on the user's server extract the audio. The music-songs catalog (Original Songs, Sing to Jehovah, and the other song albums) is deliberately left to the companion JW Music provider; this provider excludes its 'Music' top-level category to avoid duplicate listings. No account required.",
+  "codeowners": ["@jgruber"],
+  "requirements": [],
+  "documentation": "https://github.com/jgruber/ma-jwbroadcasting",
+  "stage": "alpha",
+  "multi_instance": false,
+  "icon": "broadcast-tower"
+}
