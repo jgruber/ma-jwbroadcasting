@@ -7,16 +7,12 @@ takes the API down, these tests fail and we address it; silently
 mocking away the integration would hide real breakage.
 """
 
-from typing import TYPE_CHECKING
-
 from music_assistant_models.enums import MediaType, ProviderTier, StreamType
+from music_assistant_models.media_items import BrowseFolder, MediaItemType, Track
 
 from music_assistant.mass import MusicAssistant
 from music_assistant.models.music_provider import MusicProvider
 from tests import DOMAIN
-
-if TYPE_CHECKING:
-    from music_assistant_models.media_items import Track
 
 
 async def test_provider_loads(mass: MusicAssistant) -> None:
@@ -58,3 +54,49 @@ async def test_browse_and_stream(mass: MusicAssistant) -> None:
         response.raise_for_status()
         chunk = await response.content.read(1024)
     assert len(chunk) > 0, "HTTP fetch of the stream URL returned no bytes"
+
+
+async def test_browse_descends_as_folders_to_tracks(mass: MusicAssistant) -> None:
+    """
+    Browsing reaches tracks through nested ``BrowseFolder`` items.
+
+    MA's browse UI only descends into items it recognises as folders; an
+    intermediate ``Artist`` opens the artist detail page and stops the
+    folder walk. This test exercises the whole chain — root →
+    top-level → leaf → tracks — against the live catalog to guard
+    against a regression where a non-folder sneaks back in.
+    """
+    step = await mass.config.setup_provider(DOMAIN)
+    assert step.result is not None
+    provider = mass.get_provider(step.result["instance_id"])
+    assert isinstance(provider, MusicProvider)
+    instance = step.result["instance_id"]
+
+    root = await provider.browse(f"{instance}://")
+    assert root, "root browse returned no items"
+    assert all(isinstance(item, BrowseFolder) for item in root), (
+        "root browse must only yield BrowseFolders so MA descends on click"
+    )
+
+    top_folder = next((f for f in root if f.item_id == "VODStudio"), None)
+    assert isinstance(top_folder, BrowseFolder), "VODStudio top-level folder missing from root"
+    assert top_folder.path.endswith("://top/VODStudio")
+
+    leaves = await provider.browse(top_folder.path)
+    assert leaves, "top-level browse returned no leaf folders"
+    assert all(isinstance(item, BrowseFolder) for item in leaves), (
+        "top-level browse must only yield BrowseFolders"
+    )
+
+    leaf_folder: BrowseFolder | None = None
+    tracks: list[MediaItemType] = []
+    for candidate in leaves:
+        assert isinstance(candidate, BrowseFolder)
+        assert candidate.path.startswith(f"{instance}://leaf/")
+        tracks_at_leaf = await provider.browse(candidate.path)
+        if tracks_at_leaf:
+            leaf_folder = candidate
+            tracks = [item for item in tracks_at_leaf if isinstance(item, Track)]
+            break
+    assert leaf_folder is not None, "no leaf under VODStudio yielded tracks"
+    assert tracks, "leaf browse must yield Track items, not folders"

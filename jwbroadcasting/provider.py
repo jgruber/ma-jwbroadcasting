@@ -110,32 +110,36 @@ class JwBroadcastingProvider(MusicProvider):
 
     async def browse(self, path: str) -> Sequence[MediaItemType | ItemMapping | BrowseFolder]:
         """
-        Browse the provider's catalog.
+        Browse the provider's catalog as a folder tree all the way to tracks.
 
-        Root yields one Artist per top-level VOD category. ``artists/<key>``
-        drills into that category and yields its leaf Albums.
-        ``albums/<leaf_key>`` yields that leaf's Tracks. Any other path
-        falls back to the root listing so a malformed URI never 404s the
-        browse UI.
+        Root yields one ``BrowseFolder`` per top-level VOD category.
+        ``top/<key>`` drills into that category and yields a folder per
+        leaf subcategory. ``leaf/<key>`` yields that leaf's playable
+        tracks. Intermediate levels are ``BrowseFolder`` items (not
+        ``Artist`` / ``Album``) so Music Assistant's browse UI descends
+        on click instead of opening a media-item detail page — which is
+        what stops the folder walk at the first level when the
+        intermediate rows are modelled as ``Artist``.
         """
         _, _, sub = path.partition("://")
         parts = [p for p in sub.strip("/").split("/") if p]
-        albums = await self._client().get_albums()
 
-        if len(parts) >= 2 and parts[0] == "artists":
-            matched = [a for a in albums if a.parent_key == parts[1]]
-            return [self._album_full(a) for a in matched]
-
-        if len(parts) >= 2 and parts[0] == "albums":
+        if len(parts) >= 2 and parts[0] == "leaf":
             leaf = await self._safe_get_leaf(parts[1])
             if leaf is None:
                 return []
             return [self._track_full(leaf, t) for t in leaf.tracks]
 
+        albums = await self._client().get_albums()
+
+        if len(parts) >= 2 and parts[0] == "top":
+            matched = [a for a in albums if a.parent_key == parts[1]]
+            return [self._leaf_folder(a) for a in matched]
+
         unique: dict[str, str] = {}
         for album in albums:
             unique.setdefault(album.parent_key, album.parent_name)
-        return [self._artist_full(key, name) for key, name in unique.items()]
+        return [self._top_folder(key, name) for key, name in unique.items()]
 
     # ---------- search ----------
 
@@ -391,6 +395,24 @@ class JwBroadcastingProvider(MusicProvider):
                     provider_instance=self.instance_id,
                 )
             },
+        )
+
+    def _top_folder(self, parent_key: str, parent_name: str) -> BrowseFolder:
+        """Build a folder that lists the leaf subcategories of a top-level VOD category."""
+        return BrowseFolder(
+            item_id=parent_key,
+            provider=self.instance_id,
+            name=parent_name,
+            path=f"{self.instance_id}://top/{parent_key}",
+        )
+
+    def _leaf_folder(self, album: JwAlbumMeta) -> BrowseFolder:
+        """Build a folder that lists a leaf category's tracks."""
+        return BrowseFolder(
+            item_id=album.key,
+            provider=self.instance_id,
+            name=album.name,
+            path=f"{self.instance_id}://leaf/{album.key}",
         )
 
     def _artist_full(self, parent_key: str, parent_name: str) -> Artist:
