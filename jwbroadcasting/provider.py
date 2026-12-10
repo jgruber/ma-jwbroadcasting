@@ -18,6 +18,7 @@ from the MP4.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from music_assistant_models.enums import (
@@ -73,6 +74,11 @@ SUPPORTED_FEATURES = {
     ProviderFeature.BROWSE,
     ProviderFeature.SEARCH,
 }
+
+#: Max concurrent per-leaf fetches during a cold-cache track search.
+#: jw.org's mediator serves one leaf per request; 10 in flight is enough to
+#: drain all leaves in a couple of seconds without looking like a scrape.
+_SEARCH_CONCURRENCY = 10
 
 
 async def setup(
@@ -198,26 +204,59 @@ class JwBroadcastingProvider(MusicProvider):
         self, albums: list[JwAlbumMeta], query: str, limit: int
     ) -> list[Track]:
         """
-        Match track titles, limiting leaf fetches so cold cache stays fast.
+        Match track titles across every leaf, fanned out with bounded concurrency.
 
-        Only leaves whose own name hints at a match get fetched, plus the
-        top three for discovery when no leaf name matches. Walking every
-        leaf on every search blows past any sensible timeout on cold cache.
+        Leaves whose own name hints at the query are probed first so a
+        warm-cache search returns the obvious matches near-instant; the
+        rest follow under a semaphore so a cold cache fills in parallel
+        without hammering jw.org. Pending leaves are cancelled as soon as
+        ``limit`` is reached. Per-leaf results are cached for an hour, so
+        repeat queries within that window serve entirely from memory.
+        Results are deduped by ``natural_key``: jw.org files the same
+        video under several leaves (a Monthly Program also shows up under
+        Featured Videos, for example) and the first occurrence wins.
         """
-        leaves_to_probe = [a for a in albums if query in a.name.lower()]
-        if not leaves_to_probe:
-            leaves_to_probe = albums[: min(3, len(albums))]
-        matched: list[Track] = []
-        for album_meta in leaves_to_probe:
-            leaf = await self._safe_get_leaf(album_meta.key)
+        hinted = [a for a in albums if query in a.name.lower()]
+        hinted_keys = {a.key for a in hinted}
+        ordered = hinted + [a for a in albums if a.key not in hinted_keys]
+
+        sem = asyncio.Semaphore(_SEARCH_CONCURRENCY)
+
+        async def fetch_matches(album_meta: JwAlbumMeta) -> list[tuple[str, Track]]:
+            async with sem:
+                try:
+                    leaf = await self._safe_get_leaf(album_meta.key)
+                except Exception as err:  # noqa: BLE001
+                    # One flaky leaf (e.g. transient mediator 5xx) must not
+                    # fail the whole search — return no matches from it and
+                    # let the user see the other leaves' hits.
+                    self.logger.debug("search skipping leaf %s: %s", album_meta.key, err)
+                    return []
             if leaf is None:
-                continue
-            for track in leaf.tracks:
-                if query in track.title.lower():
-                    matched.append(self._track_full(leaf, track))
+                return []
+            return [
+                (t.natural_key, self._track_full(leaf, t))
+                for t in leaf.tracks
+                if query in t.title.lower()
+            ]
+
+        tasks = [asyncio.create_task(fetch_matches(a)) for a in ordered]
+        matched: list[Track] = []
+        seen: set[str] = set()
+        try:
+            for coro in asyncio.as_completed(tasks):
+                for natural_key, track in await coro:
+                    if natural_key in seen:
+                        continue
+                    seen.add(natural_key)
+                    matched.append(track)
                 if len(matched) >= limit:
-                    return matched
-        return matched
+                    break
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+        return matched[:limit]
 
     # ---------- library (used by Music Assistant's "browse the provider" UI) ----------
 

@@ -100,3 +100,25 @@ async def test_browse_descends_as_folders_to_tracks(mass: MusicAssistant) -> Non
             break
     assert leaf_folder is not None, "no leaf under VODStudio yielded tracks"
     assert tracks, "leaf browse must yield Track items, not folders"
+
+
+async def test_search_tracks_walks_all_leaves(mass: MusicAssistant) -> None:
+    """
+    Track search reaches titles under leaves whose own names don't match the query.
+
+    The prior implementation only probed leaves whose category name
+    contained the query (plus the first three as a fallback), so queries
+    like "jehovah" returned nothing even though many video titles under
+    non-matching leaves match. The fanned-out walk must find those now.
+    """
+    step = await mass.config.setup_provider(DOMAIN)
+    assert step.result is not None
+    provider = mass.get_provider(step.result["instance_id"])
+    assert isinstance(provider, MusicProvider)
+
+    # Pick a query that matches many track titles but no leaf (category) name,
+    # so we know the old 3-leaf probe path would have returned nothing.
+    result = await provider.search("jehovah", [MediaType.TRACK], limit=10)
+    assert result.tracks, "search for 'jehovah' returned no tracks"
+    ids = [t.item_id for t in result.tracks]
+    assert len(ids) == len(set(ids)), "search returned duplicate track ids"
